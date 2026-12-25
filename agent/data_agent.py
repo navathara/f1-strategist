@@ -15,13 +15,13 @@ def run_data_agent() -> str:
     """
     # Step 1: Upcoming race
     race = get_upcoming_race()
-    circuit_id = race.get("circuit_id", "silverstone")
+    circuit_id = race.get("circuit_id")
 
     # Step 2: Full standings
     standings = get_driver_standings()
 
     # Step 3: Circuit history
-    history = get_circuit_history(circuit_id)
+    history = get_circuit_history(circuit_id) if circuit_id else {}
 
     # Step 4: Form + value for top 6 drivers only
     top_drivers = standings[:6] if standings and "error" not in standings[0] else []
@@ -46,12 +46,15 @@ def run_data_agent() -> str:
     budget_picks = standings[6:15] if len(standings) > 6 else []
 
     # Format clean summary for Strategy Agent
-    lines = [
-        f"UPCOMING RACE: {race.get('race_name')} at {race.get('circuit_name')} on {race.get('date')}",
-        f"CIRCUIT ID: {circuit_id}",
-        "",
-        "CIRCUIT HISTORY (last 3 years):"
-    ]
+    if circuit_id:
+        lines = [
+            f"UPCOMING RACE: {race.get('race_name')} at {race.get('circuit_name')} on {race.get('date')}",
+            f"CIRCUIT ID: {circuit_id}",
+            "",
+            "CIRCUIT HISTORY (last 3 years):"
+        ]
+    else:
+        lines = [f"UPCOMING RACE: None — {race['message']}"]
     for h in history.get("history", []):
         lines.append(f"  {h['year']}: Winner={h['winner']}, Top3={h['top_3']}")
 

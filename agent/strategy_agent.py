@@ -14,6 +14,13 @@ PREFERENCE_INSTRUCTIONS = {
     "aggressive": "The user prefers HIGH RISK, HIGH REWARD — include at least one outside-the-box pick who has shown flashes of brilliance but may be inconsistent."
 }
 
+# Added only when the Data Agent reports there is no upcoming race
+NO_RACE_INSTRUCTION = """
+
+There is no upcoming race in the data (see the UPCOMING RACE line). This overrides any instruction or request that refers to one.
+Do not name, assume or predict an upcoming race or circuit, even if the user or the previous conversation mentions one.
+Begin your reply with the reason given on that line. Build the lineup from championship standings and recent form only, and make the 2-sentence strategy summary about the lineup itself, not a race or circuit."""
+
 # Try models in order until one works
 MODELS = [
     "gemini-2.5-flash-lite",
@@ -45,6 +52,9 @@ Output format:
 1. A markdown table: Driver | Team | Cost | Value Score | Reason
 2. A line showing: **Total Budget Used: X credits**
 3. A 2-sentence strategy summary for this specific race and circuit."""
+
+    if race_data.startswith("UPCOMING RACE: None"):
+        STRATEGY_PROMPT += NO_RACE_INSTRUCTION
 
     contents = f"Race data collected by the Data Agent:\n\n{race_data}\n\nUser request: {user_query}"
 

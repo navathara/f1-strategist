@@ -1,5 +1,12 @@
+# Verify HTTPS against the operating system's certificate store. Must run before any
+# other import, so that every HTTPS client created afterwards picks it up.
+import truststore
+truststore.inject_into_ssl()
+
 import os
 import re
+from datetime import date
+from html import escape
 
 try:
     import streamlit as st
@@ -10,7 +17,7 @@ except Exception:
 
 import streamlit as st
 from agent.agent import run_agent
-from agent.tools import call_log
+from agent.tools import call_log, fetch_schedule, get_driver_standings, get_upcoming_race
 from agent.memory import load_memory, save_memory
 
 st.set_page_config(
@@ -67,6 +74,22 @@ if "run_count" not in st.session_state:
 # ── Load long-term memory ──────────────────────────────────────
 memory = load_memory()
 
+# ── Race data ──────────────────────────────────────────────────
+# Only the schedule is cached (failures aren't); the next race is re-selected on every rerun
+load_schedule = st.cache_data(ttl=3600, show_spinner=False)(fetch_schedule)
+race = get_upcoming_race(load_schedule)
+
+# Drop the Data Agent summary once the race it was collected for is no longer the next one
+race_key = (race["status"], race.get("race_name"), race.get("date"))
+if st.session_state.get("race_key") != race_key:
+    st.session_state.race_key = race_key
+    st.session_state.cached_data = None
+
+def clear_race_data():
+    load_schedule.clear()
+    st.session_state.cached_data = None
+    st.session_state.pop("live_standings", None)
+
 # ── Sidebar ────────────────────────────────────────────────────
 with st.sidebar:
     st.markdown("""
@@ -76,12 +99,20 @@ with st.sidebar:
         <p style="color:#555;font-size:12px;margin:0;">Powered by Gemini 2.5 Flash</p>
     </div>""", unsafe_allow_html=True)
 
-    st.markdown("""
+    if race["status"] == "upcoming":
+        race_day = date.fromisoformat(race["date"])
+        race_title = escape(race["race_name"])
+        race_details = f"""
+        <p style="color:#888;font-size:13px;margin:0.25rem 0 0;">📍 {escape(race["circuit_name"])} · Round {escape(race["round"])}</p>
+        <p style="color:#e10600;font-size:13px;font-weight:600;margin:0.25rem 0 0;">📅 {race_day:%B} {race_day.day}, {race_day.year}</p>"""
+    else:
+        race_title = race["message"]
+        race_details = ""
+
+    st.markdown(f"""
     <div style="background:#1a1a1a;border:1px solid #2a2a2a;border-radius:8px;padding:1rem;margin:1rem 0;">
         <p style="color:#888;font-size:11px;text-transform:uppercase;letter-spacing:1px;margin-bottom:0.75rem;">Next Race</p>
-        <p style="color:white;font-weight:700;font-size:16px;margin:0;">🏁 British Grand Prix</p>
-        <p style="color:#888;font-size:13px;margin:0.25rem 0 0;">📍 Silverstone · Round 9</p>
-        <p style="color:#e10600;font-size:13px;font-weight:600;margin:0.25rem 0 0;">📅 July 5, 2026</p>
+        <p style="color:white;font-weight:700;font-size:16px;margin:0;">🏁 {race_title}</p>{race_details}
     </div>""", unsafe_allow_html=True)
 
     st.markdown("<p style='color:#888;font-size:11px;text-transform:uppercase;letter-spacing:1px;margin:1rem 0 0.5rem;'>Your Pick Style</p>", unsafe_allow_html=True)
@@ -102,8 +133,7 @@ with st.sidebar:
             <p style="color:#ccc;font-size:13px;margin:0.3rem 0;">🎯 Saved preference: {memory.get('risk_preference', 'balanced')}</p>
         </div>""", unsafe_allow_html=True)
 
-    if st.button("🔄 Refresh Race Data", use_container_width=True):
-        st.session_state.cached_data = None
+    if st.button("🔄 Refresh Race Data", use_container_width=True, on_click=clear_race_data):
         st.info("Data cache cleared — next run will re-fetch all data.")
 
 # ── Main area ──────────────────────────────────────────────────
@@ -118,12 +148,9 @@ st.markdown("""
 col1, col2, col3, col4 = st.columns(4)
 
 if "live_standings" not in st.session_state:
-    from agent.tools import get_driver_standings, get_upcoming_race
     st.session_state.live_standings = get_driver_standings()
-    st.session_state.live_race = get_upcoming_race()
 
 standings = st.session_state.live_standings
-race = st.session_state.live_race
 
 if standings and "error" not in standings[0]:
     p1, p2, p3 = standings[0], standings[1], standings[2]
@@ -135,9 +162,10 @@ else:
     col2.metric("🥈 P2", "—", "—")
     col3.metric("🥉 P3", "—", "—")
 
-race_name = race.get("race_name", "British GP") if "error" not in race else "British GP"
-circuit = race.get("circuit_name", "Silverstone") if "error" not in race else "Silverstone"
-col4.metric("🏁 Next Race", race_name.replace(" Grand Prix", " GP"), circuit)
+if race["status"] == "upcoming":
+    col4.metric("🏁 Next Race", race["race_name"].replace(" Grand Prix", " GP"), race["circuit_name"])
+else:
+    col4.metric("🏁 Next Race", race["message"])
 
 st.markdown("<div style='margin:1.5rem 0;'></div>", unsafe_allow_html=True)
 
@@ -163,7 +191,7 @@ def validate_budget(text: str):
 query = st.text_input(
     "Ask the agent:",
     value="Build me the best value 5-driver lineup for the upcoming F1 race. Stay within the 80-credit budget.",
-    placeholder="e.g. Who has the best form at Silverstone?"
+    placeholder="e.g. Who has the best form right now?"
 )
 
 if st.button("🏁 Generate Lineup", type="primary", use_container_width=True):
@@ -223,7 +251,7 @@ if st.button("🏁 Generate Lineup", type="primary", use_container_width=True):
     agent1_status.success("🔵 **Data Agent** — data collection complete ✓")
     agent2_status.success("🔴 **Strategy Agent** — lineup built ✓")
 
-    save_memory(preference=preference, race_name="British Grand Prix")
+    save_memory(preference=preference, race_name=race.get("race_name"))
     st.session_state.history.append({"role": "user", "content": query})
     st.session_state.history.append({"role": "assistant", "content": lineup})
     st.session_state.run_count += 1

@@ -1,6 +1,7 @@
 import requests
 import logging
 import os
+from datetime import datetime, timezone
 os.makedirs("data", exist_ok=True)
 
 logging.basicConfig(
@@ -25,26 +26,48 @@ def _position_to_cost(position: int) -> int:
     return 10
 
 
-def get_upcoming_race() -> dict:
+def fetch_schedule() -> dict:
+    """Fetch the current season's race schedule from Jolpica. Raises if the request fails."""
+    r = requests.get(f"{BASE}/current.json", timeout=10)
+    r.raise_for_status()
+    return r.json()["MRData"]["RaceTable"]
+
+
+def select_next_race(schedule: dict, now: datetime) -> dict:
+    """Pick the first race in the schedule that starts after `now` (timezone-aware UTC)."""
+    upcoming = []
+    for race in schedule["Races"]:
+        # Without a start time, treat the race as upcoming until its UTC date is over
+        start_time = (race.get("time") or "23:59:59Z").replace("Z", "+00:00")
+        start = datetime.fromisoformat(f"{race['date']}T{start_time}")
+        if start > now:
+            upcoming.append((start, race))
+
+    if not upcoming:
+        # An empty schedule means the new calendar isn't out yet, so the previous season is the completed one
+        season = int(schedule["season"]) - (0 if schedule["Races"] else 1)
+        return {"status": "season_completed", "message": f"{season} Season Completed"}
+
+    race = min(upcoming, key=lambda item: item[0])[1]
+    return {
+        "status": "upcoming",
+        "race_name": race["raceName"],
+        "circuit_id": race["Circuit"]["circuitId"],
+        "circuit_name": race["Circuit"]["circuitName"],
+        "date": race["date"],
+        "round": race["round"]
+    }
+
+
+def get_upcoming_race(schedule_loader=fetch_schedule) -> dict:
     """Get the next scheduled F1 race, including the circuit ID needed for history lookups."""
     call_log.append("get_upcoming_race() → finding next scheduled race")
     logging.info("TOOL: get_upcoming_race called")
     try:
-        r = requests.get(f"{BASE}/current/next.json", timeout=10)
-        r.raise_for_status()
-        race = r.json()["MRData"]["RaceTable"]["Races"]
-        if not race:
-            return {"error": "No upcoming race found"}
-        race = race[0]
-        return {
-            "race_name": race["raceName"],
-            "circuit_id": race["Circuit"]["circuitId"],
-            "circuit_name": race["Circuit"]["circuitName"],
-            "date": race["date"],
-            "round": race["round"]
-        }
+        return select_next_race(schedule_loader(), datetime.now(timezone.utc))
     except Exception as e:
-        return {"error": str(e)}
+        logging.info(f"TOOL: get_upcoming_race failed | {e}")
+        return {"status": "unavailable", "message": "Race information unavailable", "error": str(e)}
 
 
 def get_driver_standings() -> list:
